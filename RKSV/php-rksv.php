@@ -15,6 +15,8 @@ class RKSVAustria
   protected $failure = false;
   protected $testmode = false;
   protected $error = '';
+  protected $rnr = null;
+  protected $sum = null;
 
   public function __construct($cashBoxID = null, $AESkey = null, $certSerial = null)
   {
@@ -198,7 +200,7 @@ class RKSVAustria
     if($data === false) return false;
 
     $result = $this->store_in_DEP($this->get_compact_signed_data($data), $data);
-    if(strstr($result, 'ERROR')) $this->handle_error($result);
+    if(strstr((string) $result, 'ERROR')) $this->handle_error($result);
   }
 
   // get the string, that is to be saved in the QR-Code - excluding signature
@@ -207,11 +209,11 @@ class RKSVAustria
     $receiptdate = $data['receiptdate'] ?? date('Y-m-d\TH:i:s');
     if(!strstr($receiptdate, 'T')) $receiptdate = date('Y-m-d\TH:i:s', strtotime($receiptdate));  // convert 2019-12-11 20:15:11 -> 2019-12-11T20:15:11
 
-    $amount_normal = $this->formatnum($data['amount_normal']);
-    $amount_reduced1 = $this->formatnum($data['amount_reduced1']);
-    $amount_reduced2 = $this->formatnum($data['amount_reduced2']);
-    $amount_null = $this->formatnum($data['amount_null']);
-    $amount_special = $this->formatnum($data['amount_special']);
+    $amount_normal = $this->formatnum($data['amount_normal'] ?? 0);
+    $amount_reduced1 = $this->formatnum($data['amount_reduced1'] ?? 0);
+    $amount_reduced2 = $this->formatnum($data['amount_reduced2'] ?? 0);
+    $amount_null = $this->formatnum($data['amount_null'] ?? 0);
+    $amount_special = $this->formatnum($data['amount_special'] ?? 0);
     $amountstr = str_replace('.', ',', "{$amount_normal}_{$amount_reduced1}_{$amount_reduced2}_{$amount_null}_{$amount_special}");
 
     $amount_sum = floatval(str_replace(',', '.', $amount_normal)) + floatval(str_replace(',', '.', $amount_reduced1)) +
@@ -231,13 +233,16 @@ class RKSVAustria
       $this->rnr = $rnr;
     }
 
-    if(!$data['training']) {
-      $turnoverCounter = $data['turnoverCounter'] ?? $this->get_sum() + $amount_sum;
+    $training = $data['training'] ?? false;
+    $storno = $data['storno'] ?? false;
+
+    if(!$training) {
+      $turnoverCounter = $data['turnoverCounter'] ?? (floatval($this->get_sum()) + $amount_sum);
       $this->update_turnoverCounter($turnoverCounter);
     }
 
-    if($data['storno']) $turnoverCounterstr = 'U1RP';
-    elseif($data['training']) $turnoverCounterstr = 'VFJB';
+    if($storno) $turnoverCounterstr = 'U1RP';
+    elseif($training) $turnoverCounterstr = 'VFJB';
     else $turnoverCounterstr = $this->encryptAES($turnoverCounter, $rnr);
 
     $chainValue = $this->get_chainValue($rnr - 1);
@@ -261,7 +266,7 @@ class RKSVAustria
 
   public function encryptAES($value, $rnr)
   {
-    $bin = pack('J', intval($value * 100)); // pack integer into 64-bit big-endian binary string
+    $bin = pack('J', (int) round($value * 100)); // pack integer into 64-bit big-endian binary string
     $iv = substr(hash('sha256', $this->get_cashBoxID() . $rnr, true), 0, 16);
     return openssl_encrypt($bin, 'AES-256-CTR', base64_decode($this->AESkey), 0, $iv);
   }
@@ -270,7 +275,8 @@ class RKSVAustria
   {
     $iv = substr(hash('sha256', $this->get_cashBoxID() . $rnr, true), 0, 16);
     $bin = openssl_decrypt($ciphertext, 'AES-256-CTR', base64_decode($this->AESkey), 0, $iv);
-    return intval(array_shift(unpack('J', $bin))) / 100;
+    $unpacked = unpack('J', (string) $bin);
+    return intval($unpacked[1] ?? 0) / 100;
   }
 
   // transform base64 encoding to base64url encoding
@@ -297,7 +303,9 @@ class RKSVAustria
 
   protected function formatnum($num)
   {
-    return number_format(floatval(str_replace(',', '.', $num)), 2, ',', '');
+    $result = number_format(floatval(str_replace(',', '.', $num)), 2, ',', '');
+
+    // PHP < 8.0 returns "-0,00" for tiny negative values, PHP >= 8.0 returns "0,00" - unify to the PHP 8 behaviour
+    return $result === '-0,00' ? '0,00' : $result;
   }
 }
-?>
