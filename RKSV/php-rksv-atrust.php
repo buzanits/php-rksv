@@ -61,7 +61,18 @@ class RKSVATrust extends RKSVAustria
     $this->set_prefix('_R1-' . $this->get_ZDA());
   }
 
+  // returns only the signature part of the JWS (base64url)
   protected function sign($data)   //  override from superclass
+  {
+    $jws = $this->create_jws($data);
+    if($jws === false || $this->is_error_message($jws)) return $jws;
+
+    $parts = explode('.', $jws);
+    return $parts[2];
+  }
+
+  // returns the complete JWS from A-Trust - header and payload must be used unchanged, otherwise the signature is invalid
+  protected function create_jws($data)   //  override from superclass
   {
     $rest = new ATrustREST($this->username, $this->password, $this->no_ssl_verify);
     $result = $rest->get_signature($data);
@@ -79,13 +90,13 @@ class RKSVATrust extends RKSVAustria
       return false;
     }
 
-    $parts = explode('.', (string) $result['result']);
-    if(count($parts) < 3) {
-      $this->error = 'Unexpected format of "result" (JWS with 3 parts expected) in: ' . print_r($result, true);
+    $jws = (string) $result['result'];
+    if(!$this->is_valid_jws($jws, $data)) {
+      $this->error = 'Unexpected "result" (JWS with 3 parts over the sent payload expected) in: ' . print_r($result, true);
       return false;
     }
 
-    return $parts[2];
+    return $jws;
   }
 
   // get the certificate informations from A-Trust

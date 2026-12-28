@@ -10,6 +10,8 @@ namespace rksvaustria;
 
 class RKSVAustria
 {
+  const JWS_HEADER = 'eyJhbGciOiJFUzI1NiJ9';   // base64url of {"alg":"ES256"}
+
   protected $cashBoxID, $AESkey, $certSerial;
   protected $prefix = '_R1-AT1';
   protected $failure = false;
@@ -17,6 +19,7 @@ class RKSVAustria
   protected $error = '';
   protected $rnr = null;
   protected $sum = null;
+  protected $jws_cache = [];   // JWS of the last receipt processed in this run - used for the chain value, if the DEP is not available
 
   public function __construct($cashBoxID = null, $AESkey = null, $certSerial = null)
   {
@@ -35,7 +38,7 @@ class RKSVAustria
 
   protected function get_cashBoxID() { return $this->cashBoxID; }
   protected function get_AESkey() { return null; }
-  protected function get_sum() { return null; }  // to be overridden
+  protected function get_sum() { return $this->sum; }  // to be overridden: turnover counter of all receipts BEFORE the current one
   protected function get_existing_certSerial($rnr) { return null; }  // to be overridden
   protected function get_certSerial_from_signer() { return null; }  // to be overridden
 
@@ -76,9 +79,13 @@ class RKSVAustria
 
   // process a receipt
   // sign it and save relevant informations, create QR-Code
+  //
+  // The receipt is calculated and signed exactly once. The resulting JWS (compact) is used for
+  // the DEP, the chain value of the next receipt and the QR-Code, so all of them are consistent.
   public function process_receipt($data)
   {
     $this->rnr = null;  // do not remember rnr from last receipt!
+    if(!is_array($data)) $data = [];
 
     if($this->failure && $this->testmode == false)
       if($this->check_signer()) {  // signer is working again!
@@ -86,8 +93,172 @@ class RKSVAustria
         $this->process_nullreceipt();
       }
 
-    $this->update_DEP($data);
-    return $this->get_QRcode($data);
+    // receipt has already been signed and stored in the DEP: reuse it, do not sign again
+    if(isset($data['rnr'])) {
+      $jws = $this->get_data_from_DEP($data['rnr']);
+      if(is_string($jws) && $jws !== '') {
+        $this->rnr = $data['rnr'];
+        return $this->generate_QRcode($this->jws_to_qr($jws), $data);
+      }
+    }
+
+    $data = $this->prepare_receipt($data);
+    $this->rnr = $data['rnr'];
+
+    $code = $this->get_code($data);
+    $jws = $this->sign_receipt($code, $data);   // on failure the JWS contains the failure signature
+
+    $result = $this->store_in_DEP($jws, $data);
+    if(strstr((string) $result, 'ERROR')) $this->handle_error($result);
+
+    // chain value of this receipt (needed by the next one) - calculated from the stored JWS
+    $this->remember_jws($data['rnr'], $jws);
+    $this->update_chainValue($data['rnr'], $this->calc_chainValue($jws));
+
+    if(empty($data['training'])) {
+      $this->sum = $data['turnoverCounter'];
+      $this->update_turnoverCounter($data['turnoverCounter']);
+    }
+
+    return $this->generate_QRcode($this->jws_to_qr($jws), $data);
+  }
+
+  // fix all values of a receipt that must not change between creating the code, signing and generating the QR-Code
+  protected function prepare_receipt($data)
+  {
+    // receipt number
+    if(!isset($data['rnr']) || $data['rnr'] == null) $data['rnr'] = $this->resolve_rnr();
+
+    // receipt date - determined only once
+    if(empty($data['receiptdate'])) $data['receiptdate'] = date('Y-m-d\TH:i:s');
+    $data['receiptdate'] = $this->format_receiptdate($data['receiptdate']);
+
+    // turnover counter: sum of all previous receipts (get_sum() must not contain the current one yet) + this receipt
+    if(empty($data['training']) && !isset($data['turnoverCounter']))
+      $data['turnoverCounter'] = floatval($this->get_sum()) + $this->get_amount_sum($data);
+
+    return $data;
+  }
+
+  // get the receipt number for a new receipt, create the start receipt if necessary
+  protected function resolve_rnr()
+  {
+    $rnr = $this->get_next_rnr();
+
+    if($rnr == 1) {   // start receipt has not been created!
+      $this->init_cashBox();   // so create it
+      $rnr = 2;
+    }
+
+    return $rnr;
+  }
+
+  // sign the code, returns the JWS in compact serialization (header.payload.signature)
+  // on failure of the signature device the JWS contains the failure signature according to the RKSV
+  protected function sign_receipt($code, $data)
+  {
+    $jws = false;
+
+    if(!$this->failure) {
+      $jws = $this->create_jws($code);
+
+      if($this->is_error_message($jws)) {   // e. g. wrong credentials: this is a failure of the signature device
+        $this->handle_error($jws);
+        $jws = false;
+      } elseif($jws !== false && !$this->is_valid_jws($jws, $code)) {
+        $this->error = 'Signature device returned an invalid JWS: ' . print_r($jws, true);
+        $this->handle_error();
+        $jws = false;
+      }
+    }
+
+    if($jws === false) {
+      $signature = $this->handle_sig_failure();
+      $jws = self::JWS_HEADER . '.' . $this->base64url_encode($code) . '.' . $this->urlize($signature);
+    } else {
+      $parts = explode('.', $jws);
+      $signature = $parts[2];
+    }
+
+    $this->after_sign($data, $signature, $this->certSerial);
+    return $jws;
+  }
+
+  // create the JWS (compact serialization) for the given code
+  // may be overridden, if the signature device returns a complete JWS (the header must not be changed then!)
+  // returns false on failure
+  protected function create_jws($code)
+  {
+    $signature = $this->sign($code);
+    if($signature === false || $signature === null || $signature === '') return false;
+    if($this->is_error_message($signature)) return $signature;
+
+    return self::JWS_HEADER . '.' . $this->base64url_encode($code) . '.' . $this->urlize($signature);
+  }
+
+  protected function is_error_message($value)
+  {
+    return is_string($value) && strpos($value, 'ERROR') === 0;
+  }
+
+  // check that the JWS has 3 parts and really signs the given code
+  protected function is_valid_jws($jws, $code)
+  {
+    if(!is_string($jws)) return false;
+
+    $parts = explode('.', $jws);
+    if(count($parts) != 3) return false;
+    if($parts[0] === '' || $parts[2] === '') return false;
+
+    return $parts[1] === $this->base64url_encode($code);
+  }
+
+  // build the string for the QR-Code (code_signature) from a JWS
+  protected function jws_to_qr($jws)
+  {
+    $parts = explode('.', $jws);
+    if(count($parts) != 3) return false;
+
+    return $this->base64url_decode($parts[1]) . '_' . $this->unurlize($parts[2]);
+  }
+
+  protected function remember_jws($rnr, $jws)
+  {
+    $this->jws_cache = [$rnr => $jws];   // only the last one is needed
+  }
+
+  // get the JWS of an existing receipt
+  protected function get_stored_jws($rnr)
+  {
+    if(isset($this->jws_cache[$rnr])) return $this->jws_cache[$rnr];
+
+    $jws = $this->get_data_from_DEP($rnr);
+    if(is_string($jws) && $jws !== '') return $jws;
+
+    // neither cached nor stored in the DEP: regenerate it (only correct if the data of the receipt did not change!)
+    return $this->get_compact_signed_data(intval($rnr));
+  }
+
+  protected function calc_chainValue($data)
+  {
+    $hash = hash('sha256', (string) $data, true);
+    return base64_encode(substr($hash, 0, 8));
+  }
+
+  protected function format_receiptdate($receiptdate)
+  {
+    // convert 2019-12-11 20:15:11 -> 2019-12-11T20:15:11
+    if(!strstr($receiptdate, 'T')) $receiptdate = date('Y-m-d\TH:i:s', strtotime($receiptdate));
+    return $receiptdate;
+  }
+
+  protected function get_amount_sum($data)
+  {
+    $sum = 0.0;
+    foreach(['amount_normal', 'amount_reduced1', 'amount_reduced2', 'amount_null', 'amount_special'] as $key)
+      $sum += floatval(str_replace(',', '.', $this->formatnum($data[$key] ?? 0)));
+
+    return $sum;
   }
 
   public function process_nullreceipt($data = [])
@@ -101,8 +272,8 @@ class RKSVAustria
     if($max_rnr === null) $max_rnr = $this->get_next_rnr() - 1;
 
     for($rnr = $min_rnr; $rnr <= $max_rnr; $rnr++) {
-      $data = $this->get_data_from_DEP($rnr);
-      if($data === null) $data = $this->get_compact_signed_data($rnr);   // get_data_from_DEP is not implemented, generate the data
+      $data = $this->get_stored_jws($rnr);   // regenerates the data if get_data_from_DEP is not implemented
+      if($data === false || $data === null) continue;
       $receipts[] = $data;
     }
 
@@ -144,17 +315,16 @@ class RKSVAustria
     return $certSerial;
   }
 
+  // get the signature of a receipt
+  // only used for receipts that are not stored in the DEP - new receipts are signed in process_receipt()
   protected function get_signature($data, $url = false)
   {
     $signature = $this->get_existing_signature($data['rnr'] ?? $this->rnr);
 
     if($signature === null) {
-      if($this->failure) $signature = false;
-      else $signature = $this->sign($this->get_code($data));
-
-      if(strstr($signature, 'ERROR')) $this->handle_error($signature);
-      if($signature === false) $signature = $this->handle_sig_failure();
-      $this->after_sign($data, $signature, $this->certSerial);
+      $jws = $this->sign_receipt($this->get_code($data), $data);
+      $parts = explode('.', $jws);
+      $signature = $parts[2];
     }
 
     if($url) return $this->urlize($signature);
@@ -185,7 +355,7 @@ class RKSVAustria
     if(is_int($data)) $data = $this->get_data($data);
     if($data === false) return false;
 
-    $code = 'eyJhbGciOiJFUzI1NiJ9.' . $this->base64url_encode($this->get_code($data));
+    $code = self::JWS_HEADER . '.' . $this->base64url_encode($this->get_code($data));
     return "$code." . $this->get_signature($data, true);
   }
 
@@ -204,10 +374,17 @@ class RKSVAustria
   }
 
   // get the string, that is to be saved in the QR-Code - excluding signature
+  // does not sign and does not update the turnover counter
+  // call prepare_receipt() before, so that rnr, receiptdate and turnoverCounter are fixed and the code is reproducible
   protected function get_code($data = [])
   {
-    $receiptdate = $data['receiptdate'] ?? date('Y-m-d\TH:i:s');
-    if(!strstr($receiptdate, 'T')) $receiptdate = date('Y-m-d\TH:i:s', strtotime($receiptdate));  // convert 2019-12-11 20:15:11 -> 2019-12-11T20:15:11
+    if(!isset($data['rnr']) || $data['rnr'] == null) {
+      if($this->rnr == null) $this->rnr = $this->resolve_rnr();
+      $data['rnr'] = $this->rnr;
+    }
+    $data = $this->prepare_receipt($data);   // only fills in missing values
+    $rnr = $data['rnr'];
+    $receiptdate = $data['receiptdate'];
 
     $amount_normal = $this->formatnum($data['amount_normal'] ?? 0);
     $amount_reduced1 = $this->formatnum($data['amount_reduced1'] ?? 0);
@@ -216,49 +393,27 @@ class RKSVAustria
     $amount_special = $this->formatnum($data['amount_special'] ?? 0);
     $amountstr = str_replace('.', ',', "{$amount_normal}_{$amount_reduced1}_{$amount_reduced2}_{$amount_null}_{$amount_special}");
 
-    $amount_sum = floatval(str_replace(',', '.', $amount_normal)) + floatval(str_replace(',', '.', $amount_reduced1)) +
-                  floatval(str_replace(',', '.', $amount_reduced2)) + floatval(str_replace(',', '.', $amount_null)) +
-                  floatval(str_replace(',', '.', $amount_special));
-
-    $rnr = $data['rnr'] ?? $this->rnr;    // override only if available in $data
-
-    if($rnr == null) {
-      $rnr = $this->get_next_rnr();
-
-      if($rnr == 1) {   // start receipt has not been created!
-        $this->init_cashBox();   // so create it
-        $rnr = 2;
-      }
-
-      $this->rnr = $rnr;
-    }
-
     $training = $data['training'] ?? false;
     $storno = $data['storno'] ?? false;
 
-    if(!$training) {
-      $turnoverCounter = $data['turnoverCounter'] ?? (floatval($this->get_sum()) + $amount_sum);
-      $this->update_turnoverCounter($turnoverCounter);
-    }
-
     if($storno) $turnoverCounterstr = 'U1RP';
     elseif($training) $turnoverCounterstr = 'VFJB';
-    else $turnoverCounterstr = $this->encryptAES($turnoverCounter, $rnr);
+    else $turnoverCounterstr = $this->encryptAES($data['turnoverCounter'], $rnr);
 
     $chainValue = $this->get_chainValue($rnr - 1);
     return "{$this->prefix}_{$this->cashBoxID}_{$rnr}_{$receiptdate}_{$amountstr}_{$turnoverCounterstr}_{$this->certSerial}_{$chainValue}";
   }
 
+  // chain value (Sig-Voriger-Beleg): first 8 bytes of SHA-256 over the stored JWS (compact) of the receipt $rnr
   protected function get_chainValue($rnr)
   {
     $result = $this->get_existing_chainValue($rnr);
     if($result) return $result;
 
     if($rnr == 0) $data = $this->get_cashBoxID();   // start receipt
-    else $data = $this->get_compact_signed_data($this->get_data($rnr));
+    else $data = $this->get_stored_jws($rnr);
 
-    $hash = hash('sha256', $data, true);
-    $result = base64_encode(substr($hash, 0, 8));
+    $result = $this->calc_chainValue($data);
 
     $this->update_chainValue($rnr, $result);
     return $result;
