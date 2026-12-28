@@ -96,10 +96,12 @@ class REST_Application
   protected $url;
   protected $headers;
   protected $error;
+  protected $no_ssl_verify = false;   // true: do not verify SSL certificates
 
-  public function __construct($url = null)
+  public function __construct($url = null, $no_ssl_verify = false)
   {
     if($url) $this->url = $url;
+    $this->no_ssl_verify = (bool) $no_ssl_verify;
   }
 
   protected function post($uri, $data)
@@ -108,7 +110,7 @@ class REST_Application
 
     $rest = new REST("$this->url$uri", json_encode($data), 'POST');
     $rest->set_headers($headers);
-    $result = $rest();
+    $result = $rest(null, null, null, $this->no_ssl_verify);
 
     if($this->error = $rest->get_error()) return "ERROR in post to '$this->url$uri': $this->error";
     return json_decode($result, true);
@@ -120,7 +122,7 @@ class REST_Application
 
     $rest = new REST("$this->url$uri", json_encode($data), 'PUT');
     $rest->set_headers($headers);
-    $result = $rest();
+    $result = $rest(null, null, null, $this->no_ssl_verify);
 
     if($this->error = $rest->get_error()) return "ERROR in put to '$this->url$uri': $this->error";
     return json_decode($result, true);
@@ -132,7 +134,7 @@ class REST_Application
 
     $rest = new REST("$this->url$uri", null, 'GET');
     $rest->set_headers($headers);
-    $result = $rest();
+    $result = $rest(null, null, null, $this->no_ssl_verify);
 
     if($this->error = $rest->get_error()) return "ERROR in get to '$this->url$uri': $this->error";
     return json_decode($result, true);
@@ -144,7 +146,7 @@ class REST_Application
 
     $rest = new REST("$this->url$uri", null, 'DELETE');
     $rest->set_headers($headers);
-    $result = $rest();
+    $result = $rest(null, null, null, $this->no_ssl_verify);
 
     if($this->error = $rest->get_error()) return "ERROR in delete to '$this->url$uri': $this->error";
     return json_decode($result, true);
@@ -152,4 +154,3 @@ class REST_Application
 
   public function get_error() { return $this->error; }
 }
-?>

@@ -7,9 +7,9 @@
 # Author: DI Peter Buzanits
 # Licence: GPL 3.0
 
-include_once '../RKSV/php-rksv-atrust.php';
-include_once 'mysqli.php';
-include_once 'phpqrcode.php';
+include_once __DIR__ . '/../RKSV/php-rksv-atrust.php';
+include_once __DIR__ . '/mysqli.php';
+include_once __DIR__ . '/phpqrcode.php';
 
 class Kasse extends \rksvaustria\RKSVATrust
 {
@@ -42,9 +42,10 @@ class Kasse extends \rksvaustria\RKSVATrust
 
     $amounts = $this->DB->query_index_array("select tax, sum(amount*pieceprice*(1+tax/100)) as brutto from invoiceline
                                              where invoice='{$invoice['id']}' group by tax");
+    if(!is_array($amounts)) $amounts = [];
 
-    $result = ['IID' => $invoice['id'], 'amount_normal' => floatval($amounts[20]), 'amount_reduced1' => floatval($amounts[10]),
-               'amount_reduced2' => floatval($amounts[7]), 'amount_null' => floatval($amounts[0]), 'amount_special' => floatval($amounts[13]),
+    $result = ['IID' => $invoice['id'], 'amount_normal' => floatval($amounts[20] ?? 0), 'amount_reduced1' => floatval($amounts[10] ?? 0),
+               'amount_reduced2' => floatval($amounts[7] ?? 0), 'amount_null' => floatval($amounts[0] ?? 0), 'amount_special' => floatval($amounts[13] ?? 0),
                'invoicedate' => date('Y-m-d\TH:i:s', strtotime($invoice['created'])), 'receiptdate' => date('Y-m-d\TH:i:s', strtotime($invoice['rdate'])),
                'rnr' => $rnr];
     return $result;
@@ -58,7 +59,7 @@ class Kasse extends \rksvaustria\RKSVATrust
   // save signature and other data to our test database after signature is received
   protected function after_sign($data, $signature, $certSerial = null)
   {
-    $id = $data['IID'];
+    $id = $data['IID'] ?? '';
     if($id == '') $id = 'null';
 
     $rdate = $data['receiptdate'] ?? date('Y-m-d H:i:s');
@@ -72,9 +73,10 @@ class Kasse extends \rksvaustria\RKSVATrust
   {
     $rnr = $data['rnr'] ?? $this->rnr;
 
-    if(is_array($data) && array_key_exists('IID', $data)) $file = "tmp/qrcode_invoice_{$data['IID']}.png";
-    elseif($rnr) $file = "tmp/qrcode_nullreceipt_$rnr.png";
-    else $file = 'tmp/qrcode.png';
+    $dir = __DIR__ . '/tmp/';
+    if(is_array($data) && array_key_exists('IID', $data)) $file = $dir . "qrcode_invoice_{$data['IID']}.png";
+    elseif($rnr) $file = $dir . "qrcode_nullreceipt_$rnr.png";
+    else $file = $dir . 'qrcode.png';
 
     // Generate the QR code
     QRcode::png($code, $file);
@@ -118,9 +120,8 @@ class Kasse extends \rksvaustria\RKSVATrust
   protected function store_in_DEP($value, $data = null)
   {
     $rnr = $data['rnr'] ?? $this->rnr;
-    $clause = $data['IID'] ? "invoice='{$data['IID']}'" : "rnr='$rnr'";
+    $clause = !empty($data['IID']) ? "invoice='{$data['IID']}'" : "rnr='$rnr'";
 
-    $iid = $data['IID'];
     $this->DB->query("update rksvreceipt set dep='$value' where $clause");
 
     return true;
@@ -135,4 +136,3 @@ class Kasse extends \rksvaustria\RKSVATrust
     return $result;
   }
 }
-?>

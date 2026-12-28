@@ -14,7 +14,7 @@ $kasse = new Kasse('u123456789', '123456789', '1');
 $kasse->setDB($DB);
 
 
-$dep = $kasse->export_DEP();
+$dep = (string) $kasse->export_DEP();
 
 // make it more readable in the browser - delete this lines if you do not run this in a browser
 $dep = str_replace('{', '<br>{', $dep);
@@ -24,4 +24,3 @@ $dep = str_replace(']', ']<br>', $dep);
 $dep = str_replace(',', ',<br>', $dep);
 
 print $dep;
-?>

@@ -35,6 +35,9 @@ class Mysql_access
 
     #print "$this->host, $this->user, $this->pass, $this->db\n";
 
+    // since PHP 8.1 mysqli throws exceptions by default; this class checks errors itself
+    \mysqli_report(MYSQLI_REPORT_OFF);
+
     if(is_object($host) && is_a($host, 'mysqli')) $this->link = $host;
     else $this->link = new \mysqli($this->host, $this->user, $this->pass, $this->db);
 
@@ -125,10 +128,10 @@ class Mysql_access
     $ret = [];
   
     $result = $this->link->query($sql);
-  
-    for($i = 0; $i < $result->num_rows; $i++)
-      $ret[] = array_shift($result->fetch_row());
-  
+    if(!is_object($result)) return $ret;
+
+    while($row = $result->fetch_row()) $ret[] = $row[0];
+
     return $ret;
   }
   
@@ -186,6 +189,7 @@ class Mysql_access
     $ret = [];
   
     $result = $this->query_result($sql);
+    if(!is_object($result)) return $ret;
     while($res = $result->fetch_array()) $ret[$res[$idfield]] = $res[$valuefield];
   
     return $ret;
@@ -199,8 +203,9 @@ class Mysql_access
   {
     $result = $this->query_result($sql);
 
-    if ($result->num_rows == 0) return ''; 
-    return array_shift($result->fetch_row());
+    if(!is_object($result) || $result->num_rows == 0) return '';
+    $row = $result->fetch_row();
+    return $row[0];
   }
   
   
@@ -226,4 +231,3 @@ class Mysql_access
     return $this->link->real_escape_string($str);
   }
 }
-?>

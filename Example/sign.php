@@ -23,15 +23,19 @@ if($DB->query_value("select count(*) from rksvreceipt") == 0) {
 }
 
 
+$last_month = null;
+$kassenfehler = false;
+
 $invoices = $DB->query_arrays("select * from invoice where id not in (select invoice from rksvreceipt where invoice is not null)");
 foreach($invoices as $invoice) {
   print "\n\n********* signing invoice {$invoice['id']} ********************\n";
 
   $amounts = $DB->query_index_array("select tax, sum(amount*pieceprice*(1+tax/100)) as brutto from invoiceline
                                            where invoice='{$invoice['id']}' group by tax");
+  if(!is_array($amounts)) $amounts = [];
 
-  $data = ['IID' => $invoice['id'], 'amount_normal' => floatval($amounts[20]), 'amount_reduced1' => floatval($amounts[10]),
-           'amount_reduced2' => floatval($amounts[7]), 'amount_null' => floatval($amounts[0]), 'amount_special' => floatval($amounts[13]),
+  $data = ['IID' => $invoice['id'], 'amount_normal' => floatval($amounts[20] ?? 0), 'amount_reduced1' => floatval($amounts[10] ?? 0),
+           'amount_reduced2' => floatval($amounts[7] ?? 0), 'amount_null' => floatval($amounts[0] ?? 0), 'amount_special' => floatval($amounts[13] ?? 0),
            'receiptdate' => date('Y-m-d\TH:i:s', strtotime($invoice['invoicedate']))];
 
   // Beim Monatswechsel einen Nullbeleg erstellen
@@ -55,4 +59,3 @@ foreach($invoices as $invoice) {
 }
 
 print 'Fertig!' . PHP_EOL;
-?>

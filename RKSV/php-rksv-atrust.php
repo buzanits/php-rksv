@@ -18,8 +18,9 @@ class ATrustREST extends REST_Application
   protected $headers = ['Content-Type: application/json'];
   protected $password;
 
-  public function __construct($username, $password)
+  public function __construct($username, $password, $no_ssl_verify = false)
   {
+    parent::__construct(null, $no_ssl_verify);
     $this->url .= "$username/";
     $this->password = $password;
   }
@@ -47,12 +48,13 @@ class RKSVATrust extends RKSVAustria
   protected $password;
   protected $error;
   protected $certificate_cache;
+  protected $no_ssl_verify = false;   // true: do not verify SSL certificates of the A-Trust server
 
-
-  public function __construct($username = null, $password = null, $cashBoxID = null, $AESkey = null, $certSerial = null)
+  public function __construct($username = null, $password = null, $cashBoxID = null, $AESkey = null, $certSerial = null, $no_ssl_verify = false)
   {
     if($username) $this->username = $username;
     if($password) $this->password = $password;
+    $this->no_ssl_verify = (bool) $no_ssl_verify;
 
     parent::__construct($cashBoxID, $AESkey, $certSerial);
 
@@ -61,7 +63,7 @@ class RKSVATrust extends RKSVAustria
 
   protected function sign($data)   //  override from superclass
   {
-    $rest = new ATrustREST($this->username, $this->password);
+    $rest = new ATrustREST($this->username, $this->password, $this->no_ssl_verify);
     $result = $rest->get_signature($data);
 
     $error = $rest->get_error();
@@ -93,7 +95,7 @@ class RKSVATrust extends RKSVAustria
     if($this->certificate_cache !== null) {
       $result = $this->certificate_cache;
     } else {
-      $rest = new ATrustREST($this->username, $this->password);
+      $rest = new ATrustREST($this->username, $this->password, $this->no_ssl_verify);
       $result = $rest->get_certificate();
     }
 
@@ -128,7 +130,7 @@ class RKSVATrust extends RKSVAustria
 
   protected function get_ZDA()
   {
-    $rest = new ATrustREST($this->username, $this->password);
+    $rest = new ATrustREST($this->username, $this->password, $this->no_ssl_verify);
     $result = $rest->get_ZDA();
 
     if(strstr(print_r($result, true), 'ERROR')) {
@@ -146,4 +148,3 @@ class RKSVATrust extends RKSVAustria
 
   public function get_error() { return $this->error; }
 }
-?>
