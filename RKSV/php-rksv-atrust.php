@@ -8,8 +8,8 @@
 
 namespace rksvaustria;
 
-include_once 'rest.php';
-include_once 'php-rksv.php';
+include_once __DIR__ . '/rest.php';
+include_once __DIR__ . '/php-rksv.php';
 
 // rest application for use with A-Trust
 class ATrustREST extends REST_Application
@@ -72,13 +72,18 @@ class RKSVATrust extends RKSVAustria
       return false;
     }
 
-    if(!array_key_exists('result', $result)) {
+    if(!is_array($result) || !array_key_exists('result', $result)) {
       $this->error = '"result" has not been returned in: ' . print_r($result, true);
       return false;
     }
 
-    list($dummy1, $dummy2, $signature) = explode('.', $result['result']);
-    return $signature;
+    $parts = explode('.', (string) $result['result']);
+    if(count($parts) < 3) {
+      $this->error = 'Unexpected format of "result" (JWS with 3 parts expected) in: ' . print_r($result, true);
+      return false;
+    }
+
+    return $parts[2];
   }
 
   // get the certificate informations from A-Trust
@@ -97,7 +102,7 @@ class RKSVATrust extends RKSVAustria
       return null;
     }
 
-    if(!array_key_exists($key, $result)) {
+    if(!is_array($result) || !array_key_exists($key, $result)) {
       $this->error = "'$key' has not been returned in: " . print_r($result, true);
       return null;
     }
@@ -131,7 +136,7 @@ class RKSVATrust extends RKSVAustria
       return 'AT1';   // default value
     }
 
-    if(!array_key_exists('zdaid', $result)) {
+    if(!is_array($result) || !array_key_exists('zdaid', $result)) {
       $this->error = '"zdaid" has not been returned in: ' . print_r($result, true);
       return 'AT1';   // default value
     }

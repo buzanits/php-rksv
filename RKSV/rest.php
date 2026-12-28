@@ -62,7 +62,7 @@ class REST
     // SSL certificate verification is active, unless $no_ssl_verify is set
     \curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, $no_ssl_verify ? 0 : 1);
     \curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, $no_ssl_verify ? 0 : 2);
-    \curl_setopt($curl, CURLOPT_VERBOSE, 1);
+    \curl_setopt($curl, CURLOPT_VERBOSE, 0);
 
     if($this->headers) \curl_setopt($curl, CURLOPT_HTTPHEADER, $this->headers);
 
