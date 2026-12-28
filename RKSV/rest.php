@@ -14,6 +14,7 @@ class REST
   protected $username, $password;
   protected $headers;
   protected $error;
+  protected $disabled = false;
 
   public function __construct($url = null, $data = null, $method = 'GET')
   {
@@ -24,7 +25,7 @@ class REST
     $this->method = $method;
   }
 
-  public function __invoke($url = null, $data = null, $method = null)
+  public function __invoke($url = null, $data = null, $method = null, $no_ssl_verify = false)
   {
     if($this->disabled) return true;
 
@@ -58,8 +59,9 @@ class REST
 
     \curl_setopt($curl, CURLOPT_URL, $url);
     \curl_setopt($curl, CURLOPT_RETURNTRANSFER, 1);
-    \curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, 0);
-    \curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 0);
+    // SSL certificate verification is active, unless $no_ssl_verify is set
+    \curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, $no_ssl_verify ? 0 : 1);
+    \curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, $no_ssl_verify ? 0 : 2);
     \curl_setopt($curl, CURLOPT_VERBOSE, 1);
 
     if($this->headers) \curl_setopt($curl, CURLOPT_HTTPHEADER, $this->headers);
@@ -68,7 +70,8 @@ class REST
     $statuscode = \curl_getinfo($curl, CURLINFO_HTTP_CODE);
     if($statuscode != '200') $this->error = "statuscode $statuscode: $result";
 
-    \curl_close($curl);
+    // curl_close() has no effect since PHP 8.0 and is deprecated since PHP 8.5
+    if(PHP_VERSION_ID < 80000) \curl_close($curl);
 
     // Hook after_call
     $this->after_call($result);
