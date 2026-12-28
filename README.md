@@ -17,3 +17,5 @@ Requirements:
 * PHP >= 7.0
 * PHP-curl
 * PHP-gd
+* PHP-openssl
+* PHP-json
