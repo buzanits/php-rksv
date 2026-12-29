@@ -266,6 +266,30 @@ class RKSVAustria
     return $this->process_receipt($data);
   }
 
+  // create the monthly receipt (Monatsbeleg) for the given month: a null receipt that contains the turnover counter
+  // at the end of the month. It is dated on the last second of the month, so it clearly belongs to that month.
+  // The monthly receipt of December is the yearly receipt (Jahresbeleg) - it has to be printed, checked with the
+  // BMF Belegcheck app and kept (see is_year_receipt()).
+  // Call it after the last receipt of the month and before the first receipt of the next month.
+  public function process_month_receipt($year, $month)
+  {
+    $year = intval($year);
+    $month = intval($month);
+    if($month < 1 || $month > 12) {
+      $this->handle_error("invalid month $year-$month for the monthly receipt");
+      return false;
+    }
+
+    $first = mktime(0, 0, 0, $month, 1, $year);
+    return $this->process_nullreceipt(['receiptdate' => date('Y-m-t\T23:59:59', $first)]);
+  }
+
+  // the monthly receipt of December is the yearly receipt (Jahresbeleg)
+  public function is_year_receipt($month)
+  {
+    return intval($month) == 12;
+  }
+
   public function export_DEP($min_rnr = 1, $max_rnr = null)
   {
     $receipts = [];
