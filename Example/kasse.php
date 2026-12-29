@@ -16,6 +16,9 @@ class Kasse extends \rksvaustria\RKSVATrust
   protected $AESkey = 'Tyztuo8QJ56aS35yiRjw8Kt4cwEiPdw33IvqCgevBZM=';
   protected $testmode = true;
   protected $DB;
+  // A-Trust system: null = test system; for real operation:
+  // protected $atrust_url = \rksvaustria\ATrustREST::URL_PRODUCTION;
+  protected $atrust_url = null;
 
   // assignment of the tax rates (in percent) used in the database to the amount fields of the RKSV
   // (Betrag-Satz-Normal 20 %, Betrag-Satz-Ermaessigt-1 10 %, Betrag-Satz-Ermaessigt-2 13 %, Betrag-Satz-Null 0 %, Betrag-Satz-Besonders 19 %)
