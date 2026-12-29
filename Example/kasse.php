@@ -17,7 +17,34 @@ class Kasse extends \rksvaustria\RKSVATrust
   protected $testmode = true;
   protected $DB;
 
+  // assignment of the tax rates (in percent) used in the database to the amount fields of the RKSV
+  // (Betrag-Satz-Normal 20 %, Betrag-Satz-Ermaessigt-1 10 %, Betrag-Satz-Ermaessigt-2 13 %, Betrag-Satz-Null 0 %, Betrag-Satz-Besonders 19 %)
+  protected static $tax_fields = [20 => 'amount_normal', 10 => 'amount_reduced1', 13 => 'amount_reduced2', 0 => 'amount_null', 19 => 'amount_special'];
+
   public function setDB($db) { $this->DB = $db; }
+
+  // get the gross amounts of an invoice per RKSV amount field
+  // returns an array with the keys amount_normal, amount_reduced1, amount_reduced2, amount_null, amount_special
+  // or an error message starting with 'ERROR:' if the invoice contains a tax rate that has no RKSV amount field
+  public function get_amounts($invoice_id)
+  {
+    $invoice_id = intval($invoice_id);
+    $amounts = $this->DB->query_index_array("select tax, sum(amount*pieceprice*(1+tax/100)) as brutto from invoiceline
+                                             where invoice='$invoice_id' group by tax");
+    if(!is_array($amounts)) return "ERROR: could not read the invoice lines of invoice $invoice_id: " . $this->DB->get_error();
+
+    $result = [];
+    foreach(self::$tax_fields as $field) $result[$field] = 0.0;
+
+    foreach($amounts as $tax => $brutto) {
+      $tax = intval($tax);
+      if(!array_key_exists($tax, self::$tax_fields))
+        return "ERROR: invoice $invoice_id contains the tax rate $tax %, which has no amount field in the RKSV";
+      $result[self::$tax_fields[$tax]] += floatval($brutto);
+    }
+
+    return $result;
+  }
 
   public function create_start_receipt($data = null)
   {
@@ -40,14 +67,12 @@ class Kasse extends \rksvaustria\RKSVATrust
     $invoice = $this->DB->query_list("select i.*, r.rdate from invoice i, rksvreceipt r where r.invoice=i.id and r.rnr='$rnr'");
     if($invoice === null || sizeof($invoice) == 0) return ['rnr' => $rnr];
 
-    $amounts = $this->DB->query_index_array("select tax, sum(amount*pieceprice*(1+tax/100)) as brutto from invoiceline
-                                             where invoice='{$invoice['id']}' group by tax");
-    if(!is_array($amounts)) $amounts = [];
+    $amounts = $this->get_amounts($invoice['id']);
+    if(!is_array($amounts)) $this->handle_error($amounts);
 
-    $result = ['IID' => $invoice['id'], 'amount_normal' => floatval($amounts[20] ?? 0), 'amount_reduced1' => floatval($amounts[10] ?? 0),
-               'amount_reduced2' => floatval($amounts[7] ?? 0), 'amount_null' => floatval($amounts[0] ?? 0), 'amount_special' => floatval($amounts[13] ?? 0),
-               'invoicedate' => date('Y-m-d\TH:i:s', strtotime($invoice['created'])), 'receiptdate' => date('Y-m-d\TH:i:s', strtotime($invoice['rdate'])),
-               'rnr' => $rnr];
+    $result = array_merge(['IID' => $invoice['id']], $amounts,
+                          ['invoicedate' => date('Y-m-d\TH:i:s', strtotime($invoice['created'])), 'receiptdate' => date('Y-m-d\TH:i:s', strtotime($invoice['rdate'])),
+                           'rnr' => $rnr]);
     return $result;
   }
 

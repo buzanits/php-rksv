@@ -30,13 +30,15 @@ $invoices = $DB->query_arrays("select * from invoice where id not in (select inv
 foreach($invoices as $invoice) {
   print "\n\n********* signing invoice {$invoice['id']} ********************\n";
 
-  $amounts = $DB->query_index_array("select tax, sum(amount*pieceprice*(1+tax/100)) as brutto from invoiceline
-                                           where invoice='{$invoice['id']}' group by tax");
-  if(!is_array($amounts)) $amounts = [];
+  $amounts = $kasse->get_amounts($invoice['id']);
+  if(!is_array($amounts)) {
+    // Rechnung mit unbekanntem Steuersatz nicht signieren, damit kein falscher Beleg entsteht
+    print $amounts . PHP_EOL . "invoice {$invoice['id']} skipped" . PHP_EOL;
+    continue;
+  }
 
-  $data = ['IID' => $invoice['id'], 'amount_normal' => floatval($amounts[20] ?? 0), 'amount_reduced1' => floatval($amounts[10] ?? 0),
-           'amount_reduced2' => floatval($amounts[7] ?? 0), 'amount_null' => floatval($amounts[0] ?? 0), 'amount_special' => floatval($amounts[13] ?? 0),
-           'receiptdate' => date('Y-m-d\TH:i:s', strtotime($invoice['invoicedate']))];
+  $data = array_merge(['IID' => $invoice['id']], $amounts,
+                      ['receiptdate' => date('Y-m-d\TH:i:s', strtotime($invoice['invoicedate']))]);
 
   // Beim Monatswechsel einen Nullbeleg erstellen
   if($last_month && date('Ym', strtotime($invoice['invoicedate'])) != $last_month) 
