@@ -136,7 +136,8 @@ ALTER TABLE `invoiceline`
 ALTER TABLE `rksvreceipt`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `invoice` (`invoice`),
-  ADD KEY `rnr` (`rnr`);
+  ADD UNIQUE KEY `rnr` (`rnr`);
+-- existing databases: ALTER TABLE `rksvreceipt` DROP KEY `rnr`, ADD UNIQUE KEY `rnr` (`rnr`);
 
 --
 -- AUTO_INCREMENT for dumped tables

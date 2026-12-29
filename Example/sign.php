@@ -70,6 +70,14 @@ function close_months($kasse, $DB, $until_ym)
 }
 
 
+// Sperre der Kasse für den ganzen Lauf: ein zweiter, gleichzeitiger Lauf wartet, bis dieser fertig ist.
+// Sonst könnten beide dieselben Rechnungen lesen und doppelt signieren oder beide einen Startbeleg anlegen.
+// Die Sperre gilt auch für process_receipt() (verschachtelt), sie wird beim Ende des Skripts automatisch freigegeben.
+if(!$kasse->acquire_lock()) {
+  print $kasse->get_error() . PHP_EOL;
+  exit;
+}
+
 // Startbeleg mit Datum 1. 10. 2017 anlegen
 if($DB->query_value("select count(*) from rksvreceipt") == 0) {
   $result = $kasse->create_start_receipt(['receiptdate' => '2017-10-01 10:00:00']);
@@ -128,4 +136,5 @@ foreach($invoices as $invoice) {
 // Monatsbelege für alle abgelaufenen Monate bis heute erstellen
 if($close_months_until_now) close_months($kasse, $DB, previous_month(date('Ym')));
 
+$kasse->release_lock();
 print 'Fertig!' . PHP_EOL;

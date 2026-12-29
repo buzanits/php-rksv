@@ -21,6 +21,7 @@ class RKSVAustria
   protected $sum = null;
   protected $jws_cache = [];   // JWS of the last receipt processed in this run - used for the chain value, if the DEP is not available
   protected $certificates_saved = [];   // serials of certificates already saved in this run
+  protected $lock_depth = 0;   // nesting depth of acquire_lock()
 
   public function __construct($cashBoxID = null, $AESkey = null, $certSerial = null)
   {
@@ -52,7 +53,12 @@ class RKSVAustria
   protected function get_stored_certificate($certSerial) { return null; }   // to be overridden: return ['Signaturzertifikat' => ..., 'Zertifizierungsstellen' => [...]] or null
 
   protected function get_data($rnr) { return null; }  // to be overridden, return false when data not found
-  protected function get_next_rnr() { return 0; }  // to be overridden
+  protected function get_next_rnr() { return 0; }  // to be overridden: number of the next receipt, 1 (or '' / null) if there is no receipt yet
+
+  // exclusive lock of the cash box, so that two processes cannot use the same receipt number or break the chain
+  // the lock must be held from reading the next receipt number until the receipt is stored
+  protected function lock() { return true; }   // to be overridden: return true on success, false or an error message otherwise
+  protected function unlock() {}   // to be overridden
   protected function get_existing_signature($rnr) { return null; }   // to be overridden
   protected function sign($data) { return 'SIGNATURE'; }  // to be overridden
   
@@ -73,14 +79,60 @@ class RKSVAustria
     print "ERROR: $msg" . PHP_EOL;
   }
 
+  // get the exclusive lock of the cash box (see lock())
+  // may be nested: only the outermost call calls lock(), only the outermost release_lock() calls unlock()
+  // can also be called by the application, if several receipts must be created without another process in between
+  public function acquire_lock()
+  {
+    if($this->lock_depth == 0) {
+      $result = $this->lock();
+      if($result !== true) {
+        $this->error = is_string($result) && $result !== '' ? $result : "could not get the lock for the cash box {$this->cashBoxID}";
+        return false;
+      }
+    }
+
+    $this->lock_depth++;
+    return true;
+  }
+
+  public function release_lock()
+  {
+    if($this->lock_depth == 0) return;
+
+    $this->lock_depth--;
+    if($this->lock_depth == 0) $this->unlock();
+  }
+
   // initialize cashBox, create start receipt
   public function init_cashBox($data = [])
   {
-    $this->init_DEP();
+    if(!$this->acquire_lock()) {
+      $this->handle_error();
+      return false;
+    }
 
-    // create start receipt
-    $data['rnr'] = 1;
-    return $this->process_receipt($data);
+    try {
+      // the start receipt has receipt number 1: it must not be created a second time
+      // (if it is stored in the DEP, process_receipt() only returns its QR-Code)
+      if($this->normalize_rnr($this->get_next_rnr()) > 1) {
+        $jws = $this->get_data_from_DEP(1);
+        if(!is_string($jws) || $jws === '') {
+          $this->error = "the cash box {$this->cashBoxID} already contains receipts - the start receipt cannot be created again";
+          $this->handle_error();
+          return false;
+        }
+      }
+
+      $this->init_DEP();
+
+      // create start receipt
+      if(!is_array($data)) $data = [];
+      $data['rnr'] = 1;
+      return $this->process_receipt($data);
+    } finally {
+      $this->release_lock();
+    }
   }
 
   // process a receipt
@@ -88,7 +140,22 @@ class RKSVAustria
   //
   // The receipt is calculated and signed exactly once. The resulting JWS (compact) is used for
   // the DEP, the chain value of the next receipt and the QR-Code, so all of them are consistent.
+  // The whole process runs under the lock of the cash box (see lock()), returns false if the lock is not available.
   public function process_receipt($data)
+  {
+    if(!$this->acquire_lock()) {
+      $this->handle_error();
+      return false;
+    }
+
+    try {
+      return $this->process_receipt_locked($data);
+    } finally {
+      $this->release_lock();
+    }
+  }
+
+  protected function process_receipt_locked($data)
   {
     $this->rnr = null;  // do not remember rnr from last receipt!
     if(!is_array($data)) $data = [];
@@ -149,7 +216,7 @@ class RKSVAustria
   // get the receipt number for a new receipt, create the start receipt if necessary
   protected function resolve_rnr()
   {
-    $rnr = $this->get_next_rnr();
+    $rnr = $this->normalize_rnr($this->get_next_rnr());
 
     if($rnr == 1) {   // start receipt has not been created!
       $this->init_cashBox();   // so create it
@@ -157,6 +224,14 @@ class RKSVAustria
     }
 
     return $rnr;
+  }
+
+  // result of get_next_rnr() as integer
+  // '' / null / false (e. g. "select max(rnr) + 1" on an empty table) means: there is no receipt yet -> 1
+  protected function normalize_rnr($rnr)
+  {
+    if($rnr === '' || $rnr === null || $rnr === false) return 1;
+    return intval($rnr);
   }
 
   // sign the code, returns the JWS in compact serialization (header.payload.signature)
@@ -361,7 +436,7 @@ class RKSVAustria
 
   public function export_DEP($min_rnr = 1, $max_rnr = null)
   {
-    if($max_rnr === null) $max_rnr = $this->get_next_rnr() - 1;
+    if($max_rnr === null) $max_rnr = $this->normalize_rnr($this->get_next_rnr()) - 1;
     $this->error = '';
 
     // the receipts are grouped by the certificate they were signed with (Belege-Gruppe), in the order of the receipt number

@@ -19,6 +19,8 @@ class Kasse extends \rksvaustria\RKSVATrust
   // A-Trust system: null = test system; for real operation:
   // protected $atrust_url = \rksvaustria\ATrustREST::URL_PRODUCTION;
   protected $atrust_url = null;
+  // seconds to wait for the lock of the cash box, if another process is creating a receipt
+  protected $lock_timeout = 30;
 
   // assignment of the tax rates (in percent) used in the database to the amount fields of the RKSV
   // (Betrag-Satz-Normal 20 %, Betrag-Satz-Ermaessigt-1 10 %, Betrag-Satz-Ermaessigt-2 13 %, Betrag-Satz-Null 0 %, Betrag-Satz-Besonders 19 %)
@@ -52,7 +54,7 @@ class Kasse extends \rksvaustria\RKSVATrust
   public function create_start_receipt($data = null)
   {
     // sign start receipt
-    $this->init_cashBox($data);
+    if($this->init_cashBox($data) === false) return $this->error;
     return true;
   }
 
@@ -93,22 +95,55 @@ class Kasse extends \rksvaustria\RKSVATrust
     return $result;
   }
 
+  // number of the next receipt, 1 if there is no receipt yet
   protected function get_next_rnr()
   {
-    return $this->DB->query_value("select max(rnr) + 1 from rksvreceipt");
+    $result = $this->DB->query_value("select coalesce(max(rnr), 0) + 1 from rksvreceipt");
+    if($result === '' || $result === null) $this->handle_error('ERROR: could not read the next receipt number: ' . $this->DB->get_error());
+
+    return intval($result);
+  }
+
+  // exclusive lock of the cash box with a MySQL user lock (GET_LOCK), held while a receipt is created
+  // the lock belongs to the database connection, so it is also released if the script ends (e. g. by exit in handle_error)
+  protected function lock()
+  {
+    $name = $this->DB->escape($this->lock_name());
+    $timeout = intval($this->lock_timeout);
+
+    if($this->DB->query_value("select get_lock('$name', $timeout)") == 1) return true;
+    return "ERROR: could not get the lock '$name' within $timeout seconds - is another process creating receipts?";
+  }
+
+  protected function unlock()
+  {
+    $name = $this->DB->escape($this->lock_name());
+    $this->DB->query_value("select release_lock('$name')");
+  }
+
+  // MySQL lock names may have up to 64 characters
+  protected function lock_name()
+  {
+    return substr('phprksv_' . $this->cashBoxID, 0, 64);
   }
 
   // save signature and other data to our test database after signature is received
   protected function after_sign($data, $signature, $certSerial = null)
   {
     $id = $data['IID'] ?? '';
-    if($id == '') $id = 'null';
+    $id = ($id == '') ? 'null' : intval($id);
 
     $rdate = $data['receiptdate'] ?? date('Y-m-d H:i:s');
-    $rnr = $data['rnr'] ?? $this->rnr;
+    $rnr = intval($data['rnr'] ?? $this->rnr);
     $certSerial = $certSerial ?? $data['certSerial'] ?? $this->certSerial ?? $this->get_certSerial($rnr);
-    $this->DB->query("insert into rksvreceipt (invoice, rdate, signature, certSerial, rnr) values ($id, '$rdate', '$signature', '$certSerial', '$rnr')");
-    #print "insert into rksvreceipt (invoice, rdate, signature, certSerial, rnr) values ($id, '$rdate', '$signature', '$certSerial', '$rnr')";
+
+    $rdate = $this->DB->escape((string) $rdate);
+    $signature = $this->DB->escape((string) $signature);
+    $certSerial = $this->DB->escape((string) $certSerial);
+
+    // fails, if the receipt number (or the invoice) already exists (unique keys in rksvreceipt)
+    if($this->DB->query("insert into rksvreceipt (invoice, rdate, signature, certSerial, rnr) values ($id, '$rdate', '$signature', '$certSerial', '$rnr')") != 0)
+      $this->handle_error("ERROR: could not store receipt $rnr: " . $this->DB->get_error());
   }
 
   protected function generate_QRcode($code, $data = null)
