@@ -98,6 +98,20 @@ CREATE TABLE `rksvreceipt` (
   `dep` varchar(1000) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `rksvcertificate`
+-- (certificates used for signing, needed for the DEP export after a change of the certificate)
+--
+
+CREATE TABLE IF NOT EXISTS `rksvcertificate` (
+  `certSerial` varchar(255) NOT NULL,
+  `certificate` text NOT NULL,
+  `CAs` text DEFAULT NULL,
+  PRIMARY KEY (`certSerial`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 
 --
 -- Indexes for dumped tables

@@ -181,6 +181,4 @@ class RKSVATrust extends RKSVAustria
 
     return $result['zdaid'];
   }
-
-  public function get_error() { return $this->error; }
 }

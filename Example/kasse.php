@@ -169,6 +169,28 @@ class Kasse extends \rksvaustria\RKSVATrust
     return true;
   }
 
+  // keep the certificates in the table rksvcertificate, so that the DEP export can assign the right certificate
+  // to the receipts also after a change of the certificate (A-Trust only returns the current one)
+  // if the table does not exist (older database), the queries fail silently and the current certificate is used
+  protected function store_certificate($certSerial, $certificate, $CAs)
+  {
+    $serial = $this->DB->escape((string) $certSerial);
+    $cert = $this->DB->escape((string) $certificate);
+    $cas = $this->DB->escape((string) json_encode(array_values($CAs)));
+
+    $this->DB->query("insert ignore into rksvcertificate (certSerial, certificate, CAs) values ('$serial', '$cert', '$cas')");
+  }
+
+  protected function get_stored_certificate($certSerial)
+  {
+    $serial = $this->DB->escape((string) $certSerial);
+    $row = $this->DB->query_list("select certificate, CAs from rksvcertificate where certSerial='$serial'");
+    if(!is_array($row) || empty($row['certificate'])) return null;
+
+    $CAs = json_decode((string) $row['CAs'], true);
+    return ['Signaturzertifikat' => $row['certificate'], 'Zertifizierungsstellen' => is_array($CAs) ? $CAs : []];
+  }
+
   protected function get_data_from_DEP($rnr)
   {
     $rnr = intval($rnr);

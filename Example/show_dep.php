@@ -6,7 +6,7 @@
 # Author: DI Peter Buzanits
 # Licence: GPL 3.0
 
-include_once 'kasse.php';
+include_once __DIR__ . '/kasse.php';
 
 $DB = new Mysql_access('localhost', 'myusername', 'mypassword', 'mydb');
 
@@ -15,6 +15,7 @@ $kasse->setDB($DB);
 
 
 $dep = (string) $kasse->export_DEP();
+if($kasse->get_error() != '') print 'WARNING: ' . $kasse->get_error() . '<br>' . PHP_EOL;
 
 // make it more readable in the browser - delete this lines if you do not run this in a browser
 $dep = str_replace('{', '<br>{', $dep);

@@ -20,6 +20,7 @@ class RKSVAustria
   protected $rnr = null;
   protected $sum = null;
   protected $jws_cache = [];   // JWS of the last receipt processed in this run - used for the chain value, if the DEP is not available
+  protected $certificates_saved = [];   // serials of certificates already saved in this run
 
   public function __construct($cashBoxID = null, $AESkey = null, $certSerial = null)
   {
@@ -44,6 +45,11 @@ class RKSVAustria
 
   protected function get_certificate_from_signer() { return null; }  // to be overridden
   protected function get_CAs_from_signer() { return null; }  // to be overridden
+
+  // permanent storage of the certificates, so that the DEP contains the right certificate also after a change of the certificate
+  // the signer only returns the current one!
+  protected function store_certificate($certSerial, $certificate, $CAs) {}   // to be overridden
+  protected function get_stored_certificate($certSerial) { return null; }   // to be overridden: return ['Signaturzertifikat' => ..., 'Zertifizierungsstellen' => [...]] or null
 
   protected function get_data($rnr) { return null; }  // to be overridden, return false when data not found
   protected function get_next_rnr() { return 0; }  // to be overridden
@@ -178,11 +184,74 @@ class RKSVAustria
     } else {
       $parts = explode('.', $jws);
       $signature = $parts[2];
+      $this->save_certificate();   // the certificate is needed for the DEP
     }
 
     $this->after_sign($data, $signature, $this->certSerial);
     return $jws;
   }
+
+  // save the current certificate of the signer with store_certificate(), if it has not been saved before
+  protected function save_certificate()
+  {
+    $serial = (string) $this->certSerial;
+    if($serial === '' || isset($this->certificates_saved[$serial])) return;
+    $this->certificates_saved[$serial] = true;   // check only once per run
+
+    if($this->get_stored_certificate($serial) !== null) return;
+
+    // only store the certificate of the signer if it really belongs to the serial used in the receipts
+    $signer_serial = (string) $this->get_certSerial_from_signer();
+    if($signer_serial === '' || strcasecmp($signer_serial, $serial) != 0) return;
+
+    $certificate = $this->get_certificate_from_signer();
+    if($certificate === null || $certificate === '') return;
+
+    $CAs = $this->get_CAs_from_signer();
+    $this->store_certificate($serial, $certificate, is_array($CAs) ? $CAs : []);
+  }
+
+  // get the certificate (and the certificate authorities) for the DEP
+  // returns ['Signaturzertifikat' => ..., 'Zertifizierungsstellen' => [...]] or null if it is not available
+  protected function get_certificate_info($certSerial)
+  {
+    $certSerial = (string) $certSerial;
+
+    $result = $this->get_stored_certificate($certSerial);
+    if(is_array($result) && !empty($result['Signaturzertifikat'])) {
+      if(!isset($result['Zertifizierungsstellen']) || !is_array($result['Zertifizierungsstellen'])) $result['Zertifizierungsstellen'] = [];
+      return $result;
+    }
+
+    // not stored: the current certificate of the signer can be used, if the serial is the same
+    if($certSerial === '' || $this->failure) return null;
+    $signer_serial = (string) $this->get_certSerial_from_signer();
+    if($signer_serial === '' || strcasecmp($signer_serial, $certSerial) != 0) return null;
+
+    $certificate = $this->get_certificate_from_signer();
+    if($certificate === null || $certificate === '') return null;
+
+    $CAs = $this->get_CAs_from_signer();
+    if(!is_array($CAs)) $CAs = [];
+    $this->store_certificate($certSerial, $certificate, $CAs);
+
+    return ['Signaturzertifikat' => $certificate, 'Zertifizierungsstellen' => $CAs];
+  }
+
+  // get the certificate serial (Zertifikat-Seriennummer) from the code inside a JWS
+  // it is the second last field of the code, counted from the end, because the cash box ID may contain '_'
+  protected function get_certSerial_from_jws($jws)
+  {
+    $parts = explode('.', (string) $jws);
+    if(count($parts) != 3) return null;
+
+    $fields = explode('_', (string) $this->base64url_decode($parts[1]));
+    if(count($fields) < 13) return null;
+
+    return $fields[count($fields) - 2];
+  }
+
+  public function get_error() { return $this->error; }
 
   // create the JWS (compact serialization) for the given code
   // may be overridden, if the signature device returns a complete JWS (the header must not be changed then!)
@@ -292,17 +361,42 @@ class RKSVAustria
 
   public function export_DEP($min_rnr = 1, $max_rnr = null)
   {
-    $receipts = [];
     if($max_rnr === null) $max_rnr = $this->get_next_rnr() - 1;
+    $this->error = '';
 
+    // the receipts are grouped by the certificate they were signed with (Belege-Gruppe), in the order of the receipt number
+    // a new group starts whenever the certificate serial in the receipt changes
+    $groups = [];
+    $serial = null;
     for($rnr = $min_rnr; $rnr <= $max_rnr; $rnr++) {
-      $data = $this->get_stored_jws($rnr);   // regenerates the data if get_data_from_DEP is not implemented
-      if($data === false || $data === null) continue;
-      $receipts[] = $data;
+      $jws = $this->get_stored_jws($rnr);   // regenerates the data if get_data_from_DEP is not implemented
+      if($jws === false || $jws === null || $jws === '') continue;
+
+      $receipt_serial = (string) $this->get_certSerial_from_jws($jws);
+      if(empty($groups) || strcasecmp($receipt_serial, $serial) != 0) {
+        $groups[] = ['serial' => $receipt_serial, 'receipts' => []];
+        $serial = $receipt_serial;
+      }
+      $groups[count($groups) - 1]['receipts'][] = $jws;
     }
 
-    $result = ['Belege-Gruppe' => [['Signaturzertifikat' => $this->get_certificate_from_signer(), 'Zertifizierungsstellen' => $this->get_CAs_from_signer(),
-               'Belege-kompakt' => $receipts]]];
+    $result = ['Belege-Gruppe' => []];
+    $missing = [];
+    foreach($groups as $group) {
+      $info = $this->get_certificate_info($group['serial']);
+      if($info === null) {
+        $missing[] = $group['serial'];
+        $info = ['Signaturzertifikat' => null, 'Zertifizierungsstellen' => []];
+      }
+
+      $result['Belege-Gruppe'][] = ['Signaturzertifikat' => $info['Signaturzertifikat'], 'Zertifizierungsstellen' => $info['Zertifizierungsstellen'],
+                                    'Belege-kompakt' => $group['receipts']];
+    }
+
+    // the DEP is exported anyway, but it is not complete without the certificates: the caller can check get_error()
+    if(!empty($missing))
+      $this->error = 'DEP export: no certificate available for the certificate serial(s) ' . implode(', ', array_unique($missing))
+                   . ' - implement get_stored_certificate() to keep old certificates';
 
     return json_encode($result);
   }
