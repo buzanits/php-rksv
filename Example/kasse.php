@@ -54,11 +54,25 @@ class Kasse extends \rksvaustria\RKSVATrust
   }
 
   // get the turnover counter (Umsatzzähler) from all receipts created until now
+  // the counter must be the sum of the amounts exactly as they appear on the receipts, so every amount
+  // is rounded per invoice and tax rate to 2 decimals (like get_amounts() and formatnum() do) before it is added
   protected function get_sum()
   {
-    $sql = "select sum(l.amount*l.pieceprice*(1+l.tax/100)) from invoiceline l, invoice i, rksvreceipt r 
-            where l.invoice=i.id and i.id=r.invoice and i.type<>'TR'";    // i.type='TR' means trainings receipt (Trainingsbuchung) in this test example
-    return $this->DB->query_value($sql);
+    // i.type='TR' means trainings receipt (Trainingsbuchung) in this test example
+    // (i.type is null)-check is needed because NULL<>'TR' is not true in SQL
+    $sql = "select l.invoice, l.tax, sum(l.amount*l.pieceprice*(1+l.tax/100)) as brutto
+            from invoiceline l, invoice i, rksvreceipt r
+            where l.invoice=i.id and i.id=r.invoice and (i.type is null or i.type<>'TR')
+            group by l.invoice, l.tax";
+    $rows = $this->DB->query_arrays($sql);
+
+    $cents = 0;   // sum in integer cents, so that no floating point errors accumulate over many receipts
+    foreach($rows as $row) {
+      $amount = floatval(str_replace(',', '.', $this->formatnum($row['brutto'])));
+      $cents += (int) round($amount * 100);
+    }
+
+    return $cents / 100;
   }
 
   // get the data from a receipt with a given rnr (laufende Nummer) in the format that the RKSVAustria class needs it
