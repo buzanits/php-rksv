@@ -11,6 +11,8 @@ To use this example follow these steps:
 * Import the provided phprksv.sql into your new database
   You will find three tables there: One holding the invoices to be signed, one the positions on these invoices and one (empty) that should hold the signature details after signing.
 
+* Adjust the database credentials in sign.php
+
 * Run sign.php on the shell with "php sign.php" or run it from a browser.
   Ignore the loads of warnings and outputs. Look into the table "rksvreceipt". There should be a row for every invoice and some additional rows for "Nullbelege".
 
