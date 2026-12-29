@@ -290,7 +290,8 @@ class RKSVAustria
 
   public function get_AESCheckSum()
   {
-    $hash = substr(hash('sha256', base64_decode($this->AESkey), true), 0, 3);
+    // as in the BMF reference code (AESCheckSum.calcCheckSumFromKey): SHA-256 over the base64 string of the key, first 3 bytes
+    $hash = substr(hash('sha256', trim((string) $this->AESkey), true), 0, 3);
     return rtrim(base64_encode($hash), '=');
   }
 
@@ -396,8 +397,9 @@ class RKSVAustria
     $training = $data['training'] ?? false;
     $storno = $data['storno'] ?? false;
 
-    if($storno) $turnoverCounterstr = 'U1RP';
-    elseif($training) $turnoverCounterstr = 'VFJB';
+    // training has priority: training receipts (also training stornos) are not part of the turnover counter
+    if($training) $turnoverCounterstr = 'VFJB';
+    elseif($storno) $turnoverCounterstr = 'U1RP';
     else $turnoverCounterstr = $this->encryptAES($data['turnoverCounter'], $rnr);
 
     $chainValue = $this->get_chainValue($rnr - 1);
